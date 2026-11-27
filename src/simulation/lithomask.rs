@@ -1,5 +1,4 @@
-use crate::simulation::unitcelldata::UNIT_CELL_DIMENSIONS;
-use crate::utils::cpuspinarray::{index_to_site, site_to_spacial_coords};
+use crate::utils::cpuspinarray::index_to_site;
 use image::ImageReader;
 use crate::utils::config::config;
 
@@ -12,20 +11,26 @@ pub fn mask_from_image(
     let full_path = ["masks/",mask_file].concat();
     let img = ImageReader::open(full_path)?.decode()?.to_luma8();
 
-    // masks for a-cut are oriented differently
-    let (xi, yi) = if config().a_cut {
-        (1,2)
-    } else {
-        (0,1)
-    };
-
     let atoms = uc_dims[0]*uc_dims[1]*uc_dims[2]*24;
     for index in 0..atoms {
-        let (layer, uc_x, uc_y, site) =
+        let (layer, uc_x, uc_y, _site) =
             index_to_site(index, uc_dims[0], uc_dims[1]);
-        let pos = site_to_spacial_coords(layer, uc_x, uc_y, site);
-        let fract_x = pos[xi]/(uc_dims[xi] as f32*UNIT_CELL_DIMENSIONS[xi]);
-        let fract_y = 1.0-pos[yi]/(uc_dims[yi] as f32*UNIT_CELL_DIMENSIONS[yi]);
+
+        // cut by unit cells - otherwise messes up magnetisation plot
+        // masks for a-cut are oriented differently
+        let fract_x = if config().a_cut {
+            uc_y as f32 / uc_dims[1] as f32
+        }
+        else {
+            uc_x as f32 / uc_dims[0] as f32
+        };
+        let fract_y = if config().a_cut {
+            layer as f32 / (6.0*uc_dims[2] as f32)
+        }
+        else {
+            uc_y as f32 / uc_dims[1] as f32
+        };
+
         let (width, height) = (img.width() as f32, img.height() as f32);
         let image_x = (fract_x*width).clamp(0.0, width-1.0).round() as u32;
         let image_y = (fract_y*height).clamp(0.0, height-1.0) as u32;

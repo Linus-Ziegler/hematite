@@ -26,6 +26,7 @@ mod utils {
     pub mod config;
     pub mod gpurng;
     pub mod createfiles;
+    pub mod waveform;
 }
 
 mod visualisation {
@@ -55,7 +56,7 @@ Written in blazingly fast rust - to simulate rust
 By Lucas Habgood
 ================================================================");
     create_files_folders().expect("Unable to create necessary files and folders");
-    
+
     println!("Creating Spin Array");
     let mut rng = StdRng::seed_from_u64(config().rng_seed);
 

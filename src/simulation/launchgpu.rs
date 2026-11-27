@@ -16,7 +16,6 @@ use cubecl::prelude::*;
 use cubecl::{CubeElement, Runtime};
 use rand::RngExt;
 use rand::rngs::StdRng;
-use std::f32::consts::TAU;
 
 #[cube(launch_unchecked)]
 fn step_spins<F: Float>(
@@ -174,7 +173,7 @@ pub fn launch_gpu<R: Runtime>(
     let mut sample_indices:Vec<u32> = vec![];
     for sample_uc_coord in sample_uc_coords {
         sample_indices.push(site_to_index(
-            config().plot_layer, sample_uc_coord[0], sample_uc_coord[1], 0,
+            sample_uc_coord[2], sample_uc_coord[0], sample_uc_coord[1], 0,
             x_cells as usize, y_cells as usize) as u32
         );
     }
@@ -245,6 +244,9 @@ pub fn launch_gpu<R: Runtime>(
             let mask_array = ArrayArg::<R>::from_raw_parts(
                 mask_handle.clone(), mask.len());
 
+            let waveform_periods:f32 = config().osc_freq *config().timestep*iter as f32;
+            let waveform_fraction = waveform_periods%1.0;
+
             step_spins::launch_unchecked::<f32, R>(
                 &client, cube_count.clone(), cube_dim,
                 gpu_interactions_data,
@@ -259,7 +261,7 @@ pub fn launch_gpu<R: Runtime>(
                 config().alpha,
                 config().applied_field[0], config().applied_field[1], config().applied_field[2],
                 config().site_magnetic_moment,
-                (TAU*config().osc_freq *config().timestep*iter as f32).sin(),
+                config().waveform.sample(waveform_fraction),
                 config().osc_sigma,
                 config().osc_field[0], config().osc_field[1], config().osc_field[2],
                 rng.random::<u32>(),
@@ -295,7 +297,7 @@ pub fn launch_gpu<R: Runtime>(
                 let charge = get_topological_charge(
                     &output, uc_dims, &mask
                 );
-                handle_output(iter, &start, temperature, charge, mag, neel).expect("Failed to output");
+                handle_output(iter, &start, temperature, charge, mag, neel, waveform_fraction).expect("Failed to output");
 
                 if num_samples>0 {
                     let samples_bytes = client.read_one(sample_handle.clone())
