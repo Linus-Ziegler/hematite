@@ -1,7 +1,7 @@
 use crate::simulation::accessgpuspins::{get_array_index, pos_from_index};
 use crate::simulation::field::{get_external_field, get_thermal_field};
 use crate::simulation::interactions::{GPUInteractions, PackedInteractions, interaction_launch, upload_interactions};
-use crate::simulation::llg::llg_rk4;
+use crate::simulation::llg::llg_predict;
 use crate::statistics::logsamples::log_samples;
 use crate::statistics::magvectors::get_mag_neel;
 use crate::statistics::output::handle_output;
@@ -10,7 +10,7 @@ use crate::statistics::topological::get_topological_charge;
 use crate::utils::config::config;
 use crate::utils::constants::{BOHR_MAGNETON, BOLTZMANN_CONSTANT, GYROMAGNETIC_RATIO};
 use crate::utils::cpuspinarray::site_to_index;
-use crate::utils::vec3::{Vec3, vec3_add};
+use crate::utils::vec3::{Vec3, vec3_add, vec3_scalar_multiply, vec3_norm};
 use crate::visualisation::createplot::plot;
 use cubecl::prelude::*;
 use cubecl::{CubeElement, Runtime};
@@ -18,9 +18,9 @@ use rand::RngExt;
 use rand::rngs::StdRng;
 
 #[cube(launch_unchecked)]
-fn step_spins<F: Float>(
+fn predict_spins<F: Float>(
     interactions_data: &GPUInteractions,
-    spins: &Array<F>, out_spins: &mut Array<F>,
+    spins: &Array<F>, pred_spins: &mut Array<F>, pred_derivs: &mut Array<F>,
     mask: &Array<u32>,
     layers: u32, x_cells: u32, y_cells: u32,
     dispatch_width: u32,
@@ -79,7 +79,7 @@ fn step_spins<F: Float>(
             F::cast_from(temperature_factor),
         );
 
-        let updated_spin = llg_rk4(
+        let (pred_spin, pred_deriv) = llg_predict(
             interactions_data, spins,
             layers, x_cells, y_cells,
             timestep, anisotropy_strength, alpha,
@@ -91,9 +91,119 @@ fn step_spins<F: Float>(
         );
 
         let spindex = get_array_index(layer, uc_x, uc_y, site, x_cells, y_cells);
-        out_spins[spindex] = updated_spin.x;
-        out_spins[spindex + 1] = updated_spin.y;
-        out_spins[spindex + 2] = updated_spin.z;
+
+        pred_spins[spindex] = pred_spin.x;
+        pred_spins[spindex + 1] = pred_spin.y;
+        pred_spins[spindex + 2] = pred_spin.z;
+
+        pred_derivs[spindex] = pred_deriv.x;
+        pred_derivs[spindex + 1] = pred_deriv.y;
+        pred_derivs[spindex + 2] = pred_deriv.z;
+    }
+}
+
+#[cube(launch_unchecked)]
+fn next_spins<F: Float>(
+    interactions_data: &GPUInteractions,
+    spins: &mut Array<F>, pred_spins: &Array<F>, pred_derivs: &Array<F>,
+    mask: &Array<u32>,
+    layers: u32, x_cells: u32, y_cells: u32,
+    dispatch_width: u32,
+    num_spins: u32,
+    num_interactions: u32,
+    timestep:f32,
+    anisotropy_strength:f32,
+    alpha:f32,
+    applied_field_x:f32, applied_field_y:f32, applied_field_z:f32,
+    site_magnetic_moment:f32,
+    phase_sin:f32,
+    osc_sigma:f32,
+    osc_field_x:f32, osc_field_y:f32, osc_field_z:f32,
+    global_rng_state:u32,
+    temperature_factor:f32,
+    sot_b_dl:f32, sot_b_fl:f32,
+    sot_sigma_x:f32, sot_sigma_y:f32, sot_sigma_z:f32,
+)
+{
+    let i = ABSOLUTE_POS_Y * dispatch_width + ABSOLUTE_POS_X;
+
+    if i<num_spins && mask[i as usize]==1{
+        let (layer, uc_x, uc_y, site) =
+            pos_from_index(i, x_cells, y_cells);
+        let b_applied = Vec3::<F> {
+            x: F::cast_from(applied_field_x),
+            y: F::cast_from(applied_field_y),
+            z: F::cast_from(applied_field_z),
+        };
+
+        let oscillation_vector = Vec3::<F> {
+            x: F::cast_from(osc_field_x),
+            y: F::cast_from(osc_field_y),
+            z: F::cast_from(osc_field_z),
+        };
+
+        let sot_sigma = Vec3::<F> {
+            x: F::cast_from(sot_sigma_x),
+            y: F::cast_from(sot_sigma_y),
+            z: F::cast_from(sot_sigma_z),
+        };
+        // if this external field is expensive, and changes slowly relative to iteration timestep
+        // then could just compute in another kernel every so often
+        let b_ext = get_external_field(
+            uc_x, uc_y,
+            x_cells, y_cells,
+            F::cast_from(phase_sin),
+            F::cast_from(osc_sigma),
+            &oscillation_vector,
+            &b_applied,
+        );
+
+        let b_therm = get_thermal_field(
+            layer, uc_x, uc_y, site,
+            global_rng_state,
+            F::cast_from(temperature_factor),
+        );
+
+        let (_next_spin, next_deriv) = llg_predict(
+            interactions_data, pred_spins, // using predicted spins for heun method
+            layers, x_cells, y_cells,
+            timestep, anisotropy_strength, alpha,
+            layer, uc_x, uc_y, site,
+            num_interactions,
+            site_magnetic_moment,
+            &vec3_add(&b_therm, &b_ext),
+            sot_b_dl, sot_b_fl, &sot_sigma
+        );
+
+        let spindex = get_array_index(layer, uc_x, uc_y, site, x_cells, y_cells);
+
+        let spin = Vec3::<F> {
+            x: spins[spindex],
+            y: spins[spindex+1],
+            z: spins[spindex+2]
+        };
+
+        let pred_deriv = Vec3::<F> {
+            x: pred_derivs[spindex],
+            y: pred_derivs[spindex+1],
+            z: pred_derivs[spindex+2]
+        };
+
+        let heun_deriv = vec3_scalar_multiply(F::cast_from(0.5_f32),
+            &vec3_add(&pred_deriv, &next_deriv)
+        );
+
+        let updated_spin = vec3_norm(&vec3_add(
+            &vec3_scalar_multiply(F::cast_from(timestep), &heun_deriv),
+            &spin
+        ));
+
+        // rewriting into the spins buffer here is fine
+        // the neighbours are read from the predicted spins, this only reads at its own index
+        // no risk of reading another's index while being updated
+        spins[spindex] = updated_spin.x;
+        spins[spindex + 1] = updated_spin.y;
+        spins[spindex + 2] = updated_spin.z;
     }
 }
 
@@ -163,8 +273,9 @@ pub fn launch_gpu<R: Runtime>(
         1,
     );
 
-    let mut input_handle = client.create_from_slice(f32::as_bytes(&spin_array));
-    let mut output_handle = client.empty(spin_array.len() * size_of::<f32>());
+    let spin_handle = client.create_from_slice(f32::as_bytes(&spin_array));
+    let pred_spin_handle = client.create_from_slice(f32::as_bytes(&spin_array));
+    let pred_deriv_handle = client.create_from_slice(f32::as_bytes(&vec![0.0f32; spin_array.len()]));
     let mask_handle = client.create_from_slice(u32::as_bytes(&mask));
 
     let sample_uc_coords = sample_integer_positions(
@@ -186,43 +297,6 @@ pub fn launch_gpu<R: Runtime>(
         let interaction_storage = upload_interactions(
             &interactions, &client);
         let interactions_per_spin = interactions.layer_offset.len()/24;
-        if config().precondition_iterations>0 {println!("Preconditioning");}
-        for _pre_iter in 1..config().precondition_iterations+1 {
-            let gpu_spin_array = ArrayArg::<R>::from_raw_parts(
-                input_handle.clone(), spin_array.len());
-            let output_array = ArrayArg::<R>::from_raw_parts(
-                output_handle.clone(), spin_array.len());
-            let gpu_interactions_data =
-                interaction_launch(&interaction_storage, interactions_per_spin);
-            let mask_array = ArrayArg::<R>::from_raw_parts(
-                mask_handle.clone(), mask.len());
-
-            step_spins::launch_unchecked::<f32, R>(
-                &client, cube_count.clone(), cube_dim,
-                gpu_interactions_data,
-                gpu_spin_array,
-                output_array,
-                mask_array,
-                layers, x_cells, y_cells,
-                cube_count_x*WORKGROUP_SIZE, num_spins,
-                interactions_per_spin as u32,
-                config().precondition_timestep,
-                config().anisotropy_strength,
-                1.0, // high damping for precondition
-                0.0, 0.0, 0.0, // dont apply any field while preconditioning
-                config().site_magnetic_moment,
-                0.0, // no oscillation
-                1.0, // avoid divide by zero, no effect anyway
-                0.0, 0.0, 0.0, // ^
-                0, // thermal rng irrelevant
-                0.0, // zero temperature
-                0.0, 0.0, // no SOT
-                0.0, 0.0, 0.0, // SOT direction irrelevant
-            );
-            std::mem::swap(&mut input_handle, &mut output_handle);
-        }
-
-
 
         println!("Launching Kernel");
         let start = std::time::Instant::now();
@@ -236,9 +310,12 @@ pub fn launch_gpu<R: Runtime>(
             ).sqrt();
 
             let gpu_spin_array = ArrayArg::<R>::from_raw_parts(
-                input_handle.clone(), spin_array.len());
-            let output_array = ArrayArg::<R>::from_raw_parts(
-                output_handle.clone(), spin_array.len());
+                spin_handle.clone(), spin_array.len());
+            let pred_spin_array = ArrayArg::<R>::from_raw_parts(
+               pred_spin_handle.clone(), spin_array.len());
+            let pred_deriv_array = ArrayArg::<R>::from_raw_parts(
+                pred_deriv_handle.clone(), spin_array.len());
+
             let gpu_interactions_data =
                 interaction_launch(&interaction_storage, interactions_per_spin);
             let mask_array = ArrayArg::<R>::from_raw_parts(
@@ -247,11 +324,10 @@ pub fn launch_gpu<R: Runtime>(
             let waveform_periods:f32 = config().osc_freq *config().timestep*iter as f32;
             let waveform_fraction = waveform_periods%1.0;
 
-            step_spins::launch_unchecked::<f32, R>(
+            predict_spins::launch_unchecked::<f32, R>(
                 &client, cube_count.clone(), cube_dim,
                 gpu_interactions_data,
-                gpu_spin_array,
-                output_array,
+                gpu_spin_array, pred_spin_array, pred_deriv_array,
                 mask_array,
                 layers, x_cells, y_cells,
                 cube_count_x*WORKGROUP_SIZE, num_spins,
@@ -271,11 +347,49 @@ pub fn launch_gpu<R: Runtime>(
                 config().sot_current_direction[1],
                 config().sot_current_direction[2],
             );
+
+            // could set up proper cloning on these, or just recreate them easy copy paste
+            let gpu_spin_array = ArrayArg::<R>::from_raw_parts(
+                spin_handle.clone(), spin_array.len());
+            let pred_spin_array = ArrayArg::<R>::from_raw_parts(
+               pred_spin_handle.clone(), spin_array.len());
+            let pred_deriv_array = ArrayArg::<R>::from_raw_parts(
+                pred_deriv_handle.clone(), spin_array.len());
+
+            let gpu_interactions_data =
+                interaction_launch(&interaction_storage, interactions_per_spin);
+            let mask_array = ArrayArg::<R>::from_raw_parts(
+                mask_handle.clone(), mask.len());
+
+            next_spins::launch_unchecked::<f32, R>(
+                &client, cube_count.clone(), cube_dim,
+                gpu_interactions_data,
+                gpu_spin_array, pred_spin_array, pred_deriv_array,
+                mask_array,
+                layers, x_cells, y_cells,
+                cube_count_x*WORKGROUP_SIZE, num_spins,
+                interactions_per_spin as u32,
+                config().timestep,
+                config().anisotropy_strength,
+                config().alpha,
+                config().applied_field[0], config().applied_field[1], config().applied_field[2],
+                config().site_magnetic_moment,
+                config().waveform.sample(waveform_fraction),
+                config().osc_sigma,
+                config().osc_field[0], config().osc_field[1], config().osc_field[2],
+                rng.random::<u32>(),
+                temperature_factor,
+                config().sot_b_dl, config().sot_b_fl, // SOT damping & field like effective B field
+                config().sot_current_direction[0],
+                config().sot_current_direction[1],
+                config().sot_current_direction[2],
+            );
+
             if num_samples>0 {
                 sample_spins::launch_unchecked::<f32, R>(
                     &client, CubeCount::Static(1,1,1), CubeDim::new_1d(num_samples as u32),
                     ArrayArg::<R>::from_raw_parts(
-                        output_handle.clone(), spin_array.len()),
+                        spin_handle.clone(), spin_array.len()),
                     ArrayArg::<R>::from_raw_parts(
                         indices_handle.clone(),
                         num_samples,
@@ -289,7 +403,7 @@ pub fn launch_gpu<R: Runtime>(
             }
 
             if iter%config().iters_per_plot==0 {
-                let bytes = client.read_one(output_handle.clone()).expect("Failed to read output");
+                let bytes = client.read_one(spin_handle.clone()).expect("Failed to read output");
                 let output = f32::from_bytes(&bytes);
                 let filename = format!("plots/{}.png", iter);
                 if !config().stats_only {plot(&output, uc_dims, &*filename);}
@@ -308,12 +422,11 @@ pub fn launch_gpu<R: Runtime>(
                     ).expect("Failed to log samples");
                 }
             }
-            std::mem::swap(&mut input_handle, &mut output_handle);
         }
 
         // end save state
         if config().save_at_end {
-            let bytes = client.read_one(output_handle.clone()).expect("Failed to read output");
+            let bytes = client.read_one(spin_handle.clone()).expect("Failed to read output");
             let output = f32::from_bytes(&bytes);
             save_state_to_file(
                 output,

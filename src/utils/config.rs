@@ -14,8 +14,6 @@ pub struct Config {
     pub timestep: f32,
     pub anisotropy_strength: f32,
     pub alpha: f32,
-    pub precondition_iterations: u32,
-    pub precondition_timestep: f32,
     pub applied_field: [f32; 3],
     pub plot_layer: usize,
     pub interfacial_dmi_energy: f32,
@@ -155,8 +153,6 @@ fn read_config() -> Config {
     let mut timestep: f32 = 5.0e-16;
     let mut anisotropy_strength: f32 = -5.0e-25;
     let mut alpha: f32 = 1.0;
-    let mut precondition_iterations: u32 = 0;
-    let mut precondition_timestep: f32 = 1.0e-17;
     let mut applied_field: [f32; 3] = [0.0; 3];
     let mut plot_layer: usize = 0;
     let mut interfacial_dmi_energy: f32 = 0.0;
@@ -234,18 +230,6 @@ fn read_config() -> Config {
                 }
                 "alpha" => {
                     alpha = value.parse::<f32>().unwrap();
-                }
-                "precondition_iterations" => {
-                    let (number, suffix) = split_num_suffix(value.parse().unwrap());
-                    let value_float = number.parse::<f32>().unwrap();
-                    let factor = parse_iter_units(suffix);
-                    precondition_iterations = (value_float * factor).round() as u32;
-                }
-                "precondition_timestep" => {
-                    let (number, suffix) = split_num_suffix(value.parse().unwrap());
-                    let value_float = number.parse::<f32>().unwrap();
-                    let factor = parse_time_units(suffix);
-                    precondition_timestep = value_float * factor;
                 }
                 "applied_field" => {
                     let split_values = value.split(",").collect::<Vec<&str>>();
@@ -399,8 +383,6 @@ fn read_config() -> Config {
         timestep,
         anisotropy_strength,
         alpha,
-        precondition_iterations,
-        precondition_timestep,
         applied_field,
         plot_layer,
         interfacial_dmi_energy,
