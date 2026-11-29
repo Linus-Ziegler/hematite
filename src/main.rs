@@ -18,6 +18,7 @@ mod simulation {
     pub mod launchgpu;
     pub mod unitcelldata;
     pub mod lithomask;
+    pub mod kernels;
 }
 mod utils {
     pub mod vec3;

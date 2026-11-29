@@ -1,6 +1,7 @@
 use cubecl::{cube, CubeType};
 use cubecl::frontend::Float;
 use cubecl::frontend::InverseSqrtExpand;
+use cubecl::prelude::*;
 
 #[derive(CubeType, Clone, Copy)]
 pub struct Vec3<F: Float> {
@@ -60,4 +61,16 @@ pub fn vec3_norm<F: Float>(
     let self_dot = vec3_dot(v, v);
     let inv_magnitude = self_dot.inverse_sqrt();
     vec3_scalar_multiply(inv_magnitude, v)
+}
+
+#[cube]
+fn vec3_load<F: Float>(a: &Array<F>, idx: usize) -> Vec3<F> {
+    Vec3::<F> { x: a[idx], y: a[idx + 1], z: a[idx + 2] }
+}
+
+#[cube]
+fn vec3_store<F: Float>(a: &mut Array<F>, idx: usize, v: &Vec3<F>) {
+    a[idx] = v.x;
+    a[idx + 1] = v.y;
+    a[idx + 2] = v.z;
 }
