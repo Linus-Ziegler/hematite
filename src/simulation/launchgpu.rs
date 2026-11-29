@@ -57,10 +57,8 @@ impl KernelBuffers {
         let zeros = vec![0.0f32; spin_array.len()];
 
         let spin_handle = client.create_from_slice(f32::as_bytes(spin_array));
-        // stage buffers and accumulator are fully overwritten before being read,
-        // zeros are just a safe initial value
-        let stage_a_handle = client.create_from_slice(f32::as_bytes(&zeros));
-        let stage_b_handle = client.create_from_slice(f32::as_bytes(&zeros));
+        let stage_a_handle = client.create_from_slice(f32::as_bytes(spin_array));
+        let stage_b_handle = client.create_from_slice(f32::as_bytes(spin_array));
         let accum_handle = client.create_from_slice(f32::as_bytes(&zeros));
         let mask_handle = client.create_from_slice(u32::as_bytes(mask));
 
@@ -168,10 +166,13 @@ pub fn launch_gpu<R: Runtime>(
             let waveform_periods:f32 = config().osc_freq *config().timestep*iter as f32;
             let waveform_fraction = waveform_periods%1.0;
 
-            let buffers = KernelBuffers::new::<R>(&client, &spin_array, &mask);
-
+            let step_rng_state = rng.random::<u32>();
+            let stage_offsets = [0.0f32, 0.5, 0.5, 1.0];
             for stage in 0..4u32 {
+                let t_periods = config().osc_freq * config().timestep * (iter as f32 + stage_offsets[stage as usize]);
+                let osc_multiplier = config().waveform.sample(t_periods % 1.0);
                 let a = buffers.args::<R>(stage);
+
                 kernels::rk4_stage::launch_unchecked::<f32, R>(
                     &client, cube_count.clone(), cube_dim,
                     interaction_launch(&interaction_storage, interactions_per_spin),
@@ -184,10 +185,10 @@ pub fn launch_gpu<R: Runtime>(
                     config().alpha,
                     config().applied_field[0], config().applied_field[1], config().applied_field[2],
                     config().site_magnetic_moment,
-                    config().waveform.sample(waveform_fraction),
+                    osc_multiplier,
                     config().osc_sigma,
                     config().osc_field[0], config().osc_field[1], config().osc_field[2],
-                    rng.random::<u32>(),
+                    step_rng_state,
                     temperature_factor,
                     config().sot_b_dl, config().sot_b_fl, // SOT damping & field like effective B field
                     config().sot_current_direction[0],
