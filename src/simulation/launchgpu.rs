@@ -13,6 +13,7 @@ use crate::utils::cpuspinarray::site_to_index;
 use crate::utils::vec3::{Vec3, vec3_add, vec3_scalar_multiply, vec3_norm};
 use crate::visualisation::createplot::plot;
 use cubecl::prelude::*;
+use cubecl::server::Handle;
 use cubecl::{CubeElement, Runtime};
 use rand::RngExt;
 use rand::rngs::StdRng;
@@ -239,6 +240,56 @@ fn sample_integer_positions(
 }
 
 
+struct KernelBuffers {
+    spin_handle: Handle,
+    pred_spin_handle: Handle,
+    pred_deriv_handle: Handle,
+    mask_handle: Handle,
+    n_spins: usize,
+    n_mask: usize,
+}
+
+struct KernelArgs<R: Runtime> {
+    spin: ArrayArg<R>,
+    pred_spin: ArrayArg<R>,
+    pred_deriv: ArrayArg<R>,
+    mask: ArrayArg<R>,
+}
+
+impl KernelBuffers {
+    fn args<R: Runtime>(&self) -> KernelArgs<R> {
+        // from_raw_parts signature varies by cubecl version; adjust as needed
+        unsafe {
+            KernelArgs {
+                spin: ArrayArg::<R>::from_raw_parts(self.spin_handle.clone(), self.n_spins),
+                pred_spin: ArrayArg::<R>::from_raw_parts(self.pred_spin_handle.clone(), self.n_spins),
+                pred_deriv: ArrayArg::<R>::from_raw_parts(self.pred_deriv_handle.clone(), self.n_spins),
+                mask: ArrayArg::<R>::from_raw_parts(self.mask_handle.clone(), self.n_mask),
+            }
+        }
+    }
+
+    fn new<R: Runtime>(
+        client: &ComputeClient<R>,
+        spin_array: &[f32],
+        mask: &[u32],
+    ) -> Self {
+        let spin_handle = client.create_from_slice(f32::as_bytes(&spin_array));
+        let pred_spin_handle = client.create_from_slice(f32::as_bytes(&spin_array));
+        let pred_deriv_handle = client.create_from_slice(f32::as_bytes(&vec![0.0f32; spin_array.len()]));
+        let mask_handle = client.create_from_slice(u32::as_bytes(&mask));
+
+        Self {
+            spin_handle,
+            pred_spin_handle,
+            pred_deriv_handle,
+            mask_handle,
+            n_spins: spin_array.len(),
+            n_mask: mask.len(),
+        }
+    }
+}
+
 pub fn launch_gpu<R: Runtime>(
     uc_dims:[usize;3],
     interactions: PackedInteractions,
@@ -273,10 +324,7 @@ pub fn launch_gpu<R: Runtime>(
         1,
     );
 
-    let spin_handle = client.create_from_slice(f32::as_bytes(&spin_array));
-    let pred_spin_handle = client.create_from_slice(f32::as_bytes(&spin_array));
-    let pred_deriv_handle = client.create_from_slice(f32::as_bytes(&vec![0.0f32; spin_array.len()]));
-    let mask_handle = client.create_from_slice(u32::as_bytes(&mask));
+    let buffers = KernelBuffers::new::<R>(&client, &spin_array, &mask);
 
     let sample_uc_coords = sample_integer_positions(
         config().samples.clone(), uc_dims
@@ -309,17 +357,10 @@ pub fn launch_gpu<R: Runtime>(
                     /(GYROMAGNETIC_RATIO*BOHR_MAGNETON*config().site_magnetic_moment*config().timestep)
             ).sqrt();
 
-            let gpu_spin_array = ArrayArg::<R>::from_raw_parts(
-                spin_handle.clone(), spin_array.len());
-            let pred_spin_array = ArrayArg::<R>::from_raw_parts(
-               pred_spin_handle.clone(), spin_array.len());
-            let pred_deriv_array = ArrayArg::<R>::from_raw_parts(
-                pred_deriv_handle.clone(), spin_array.len());
+            let kernel_args = buffers.args::<R>();
 
             let gpu_interactions_data =
                 interaction_launch(&interaction_storage, interactions_per_spin);
-            let mask_array = ArrayArg::<R>::from_raw_parts(
-                mask_handle.clone(), mask.len());
 
             let waveform_periods:f32 = config().osc_freq *config().timestep*iter as f32;
             let waveform_fraction = waveform_periods%1.0;
@@ -327,8 +368,8 @@ pub fn launch_gpu<R: Runtime>(
             predict_spins::launch_unchecked::<f32, R>(
                 &client, cube_count.clone(), cube_dim,
                 gpu_interactions_data,
-                gpu_spin_array, pred_spin_array, pred_deriv_array,
-                mask_array,
+                kernel_args.spin, kernel_args.pred_spin, kernel_args.pred_deriv,
+                kernel_args.mask,
                 layers, x_cells, y_cells,
                 cube_count_x*WORKGROUP_SIZE, num_spins,
                 interactions_per_spin as u32,
@@ -348,24 +389,15 @@ pub fn launch_gpu<R: Runtime>(
                 config().sot_current_direction[2],
             );
 
-            // could set up proper cloning on these, or just recreate them easy copy paste
-            let gpu_spin_array = ArrayArg::<R>::from_raw_parts(
-                spin_handle.clone(), spin_array.len());
-            let pred_spin_array = ArrayArg::<R>::from_raw_parts(
-               pred_spin_handle.clone(), spin_array.len());
-            let pred_deriv_array = ArrayArg::<R>::from_raw_parts(
-                pred_deriv_handle.clone(), spin_array.len());
-
             let gpu_interactions_data =
                 interaction_launch(&interaction_storage, interactions_per_spin);
-            let mask_array = ArrayArg::<R>::from_raw_parts(
-                mask_handle.clone(), mask.len());
+            let kernel_args = buffers.args::<R>();
 
             next_spins::launch_unchecked::<f32, R>(
                 &client, cube_count.clone(), cube_dim,
                 gpu_interactions_data,
-                gpu_spin_array, pred_spin_array, pred_deriv_array,
-                mask_array,
+                kernel_args.spin, kernel_args.pred_spin, kernel_args.pred_deriv,
+                kernel_args.mask,
                 layers, x_cells, y_cells,
                 cube_count_x*WORKGROUP_SIZE, num_spins,
                 interactions_per_spin as u32,
@@ -389,7 +421,7 @@ pub fn launch_gpu<R: Runtime>(
                 sample_spins::launch_unchecked::<f32, R>(
                     &client, CubeCount::Static(1,1,1), CubeDim::new_1d(num_samples as u32),
                     ArrayArg::<R>::from_raw_parts(
-                        spin_handle.clone(), spin_array.len()),
+                        buffers.spin_handle.clone(), spin_array.len()),
                     ArrayArg::<R>::from_raw_parts(
                         indices_handle.clone(),
                         num_samples,
@@ -403,7 +435,7 @@ pub fn launch_gpu<R: Runtime>(
             }
 
             if iter%config().iters_per_plot==0 {
-                let bytes = client.read_one(spin_handle.clone()).expect("Failed to read output");
+                let bytes = client.read_one(buffers.spin_handle.clone()).expect("Failed to read output");
                 let output = f32::from_bytes(&bytes);
                 let filename = format!("plots/{}.png", iter);
                 if !config().stats_only {plot(&output, uc_dims, &*filename);}
@@ -426,7 +458,7 @@ pub fn launch_gpu<R: Runtime>(
 
         // end save state
         if config().save_at_end {
-            let bytes = client.read_one(spin_handle.clone()).expect("Failed to read output");
+            let bytes = client.read_one(buffers.spin_handle.clone()).expect("Failed to read output");
             let output = f32::from_bytes(&bytes);
             save_state_to_file(
                 output,
