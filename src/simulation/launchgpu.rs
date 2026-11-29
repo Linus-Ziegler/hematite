@@ -30,11 +30,11 @@ fn sample_integer_positions(
     positions
 }
 
-
 struct KernelBuffers {
     spin_handle: Handle,
-    pred_spin_handle: Handle,
-    pred_deriv_handle: Handle,
+    stage_a_handle: Handle,
+    stage_b_handle: Handle,
+    accum_handle: Handle,
     mask_handle: Handle,
     n_spins: usize,
     n_mask: usize,
@@ -42,41 +42,58 @@ struct KernelBuffers {
 
 struct KernelArgs<R: Runtime> {
     spin: ArrayArg<R>,
-    pred_spin: ArrayArg<R>,
-    pred_deriv: ArrayArg<R>,
+    state_in: ArrayArg<R>,
+    state_out: ArrayArg<R>,
+    accum: ArrayArg<R>,
     mask: ArrayArg<R>,
 }
 
 impl KernelBuffers {
-    fn args<R: Runtime>(&self) -> KernelArgs<R> {
-        // from_raw_parts signature varies by cubecl version; adjust as needed
-        unsafe {
-            KernelArgs {
-                spin: ArrayArg::<R>::from_raw_parts(self.spin_handle.clone(), self.n_spins),
-                pred_spin: ArrayArg::<R>::from_raw_parts(self.pred_spin_handle.clone(), self.n_spins),
-                pred_deriv: ArrayArg::<R>::from_raw_parts(self.pred_deriv_handle.clone(), self.n_spins),
-                mask: ArrayArg::<R>::from_raw_parts(self.mask_handle.clone(), self.n_mask),
-            }
-        }
-    }
-
     fn new<R: Runtime>(
         client: &ComputeClient<R>,
         spin_array: &[f32],
         mask: &[u32],
     ) -> Self {
-        let spin_handle = client.create_from_slice(f32::as_bytes(&spin_array));
-        let pred_spin_handle = client.create_from_slice(f32::as_bytes(&spin_array));
-        let pred_deriv_handle = client.create_from_slice(f32::as_bytes(&vec![0.0f32; spin_array.len()]));
-        let mask_handle = client.create_from_slice(u32::as_bytes(&mask));
+        let zeros = vec![0.0f32; spin_array.len()];
+
+        let spin_handle = client.create_from_slice(f32::as_bytes(spin_array));
+        // stage buffers and accumulator are fully overwritten before being read,
+        // zeros are just a safe initial value
+        let stage_a_handle = client.create_from_slice(f32::as_bytes(&zeros));
+        let stage_b_handle = client.create_from_slice(f32::as_bytes(&zeros));
+        let accum_handle = client.create_from_slice(f32::as_bytes(&zeros));
+        let mask_handle = client.create_from_slice(u32::as_bytes(mask));
 
         Self {
             spin_handle,
-            pred_spin_handle,
-            pred_deriv_handle,
+            stage_a_handle,
+            stage_b_handle,
+            accum_handle,
             mask_handle,
             n_spins: spin_array.len(),
             n_mask: mask.len(),
+        }
+    }
+
+    /// Args for one RK4 stage (0..=3). Stages ping-pong between the two stage
+    /// buffers: even stages write A and read B, odd stages write B and read A.
+    /// Stage 0 ignores state_in and stage 3 ignores state_out, but they are
+    /// still two distinct buffers, so nothing aliases within a launch.
+    fn args<R: Runtime>(&self, stage: u32) -> KernelArgs<R> {
+        let (in_handle, out_handle) = if stage % 2 == 0 {
+            (&self.stage_b_handle, &self.stage_a_handle)
+        } else {
+            (&self.stage_a_handle, &self.stage_b_handle)
+        };
+
+        unsafe {
+            KernelArgs {
+                spin: ArrayArg::<R>::from_raw_parts(self.spin_handle.clone(), self.n_spins),
+                state_in: ArrayArg::<R>::from_raw_parts(in_handle.clone(), self.n_spins),
+                state_out: ArrayArg::<R>::from_raw_parts(out_handle.clone(), self.n_spins),
+                accum: ArrayArg::<R>::from_raw_parts(self.accum_handle.clone(), self.n_spins),
+                mask: ArrayArg::<R>::from_raw_parts(self.mask_handle.clone(), self.n_mask),
+            }
         }
     }
 }
@@ -148,65 +165,37 @@ pub fn launch_gpu<R: Runtime>(
                     /(GYROMAGNETIC_RATIO*BOHR_MAGNETON*config().site_magnetic_moment*config().timestep)
             ).sqrt();
 
-            let kernel_args = buffers.args::<R>();
-
-            let gpu_interactions_data =
-                interaction_launch(&interaction_storage, interactions_per_spin);
-
             let waveform_periods:f32 = config().osc_freq *config().timestep*iter as f32;
             let waveform_fraction = waveform_periods%1.0;
 
-            kernels::predict_spins::launch_unchecked::<f32, R>(
-                &client, cube_count.clone(), cube_dim,
-                gpu_interactions_data,
-                kernel_args.spin, kernel_args.pred_spin, kernel_args.pred_deriv,
-                kernel_args.mask,
-                layers, x_cells, y_cells,
-                cube_count_x*WORKGROUP_SIZE, num_spins,
-                interactions_per_spin as u32,
-                config().timestep,
-                config().anisotropy_strength,
-                config().alpha,
-                config().applied_field[0], config().applied_field[1], config().applied_field[2],
-                config().site_magnetic_moment,
-                config().waveform.sample(waveform_fraction),
-                config().osc_sigma,
-                config().osc_field[0], config().osc_field[1], config().osc_field[2],
-                rng.random::<u32>(),
-                temperature_factor,
-                config().sot_b_dl, config().sot_b_fl, // SOT damping & field like effective B field
-                config().sot_current_direction[0],
-                config().sot_current_direction[1],
-                config().sot_current_direction[2],
-            );
+            let buffers = KernelBuffers::new::<R>(&client, &spin_array, &mask);
 
-            let gpu_interactions_data =
-                interaction_launch(&interaction_storage, interactions_per_spin);
-            let kernel_args = buffers.args::<R>();
-
-            kernels::next_spins::launch_unchecked::<f32, R>(
-                &client, cube_count.clone(), cube_dim,
-                gpu_interactions_data,
-                kernel_args.spin, kernel_args.pred_spin, kernel_args.pred_deriv,
-                kernel_args.mask,
-                layers, x_cells, y_cells,
-                cube_count_x*WORKGROUP_SIZE, num_spins,
-                interactions_per_spin as u32,
-                config().timestep,
-                config().anisotropy_strength,
-                config().alpha,
-                config().applied_field[0], config().applied_field[1], config().applied_field[2],
-                config().site_magnetic_moment,
-                config().waveform.sample(waveform_fraction),
-                config().osc_sigma,
-                config().osc_field[0], config().osc_field[1], config().osc_field[2],
-                rng.random::<u32>(),
-                temperature_factor,
-                config().sot_b_dl, config().sot_b_fl, // SOT damping & field like effective B field
-                config().sot_current_direction[0],
-                config().sot_current_direction[1],
-                config().sot_current_direction[2],
-            );
+            for stage in 0..4u32 {
+                let a = buffers.args::<R>(stage);
+                kernels::rk4_stage::launch_unchecked::<f32, R>(
+                    &client, cube_count.clone(), cube_dim,
+                    interaction_launch(&interaction_storage, interactions_per_spin),
+                    a.spin, a.state_in, a.state_out, a.accum, a.mask,
+                    layers, x_cells, y_cells,
+                    cube_count_x*WORKGROUP_SIZE, num_spins,
+                    interactions_per_spin as u32,
+                    config().timestep,
+                    config().anisotropy_strength,
+                    config().alpha,
+                    config().applied_field[0], config().applied_field[1], config().applied_field[2],
+                    config().site_magnetic_moment,
+                    config().waveform.sample(waveform_fraction),
+                    config().osc_sigma,
+                    config().osc_field[0], config().osc_field[1], config().osc_field[2],
+                    rng.random::<u32>(),
+                    temperature_factor,
+                    config().sot_b_dl, config().sot_b_fl, // SOT damping & field like effective B field
+                    config().sot_current_direction[0],
+                    config().sot_current_direction[1],
+                    config().sot_current_direction[2],
+                    stage,
+                );
+            }
 
             if num_samples>0 {
                 kernels::sample_spins::launch_unchecked::<f32, R>(

@@ -64,12 +64,12 @@ pub fn vec3_norm<F: Float>(
 }
 
 #[cube]
-fn vec3_load<F: Float>(a: &Array<F>, idx: usize) -> Vec3<F> {
+pub fn vec3_load<F: Float>(a: &Array<F>, idx: usize) -> Vec3<F> {
     Vec3::<F> { x: a[idx], y: a[idx + 1], z: a[idx + 2] }
 }
 
 #[cube]
-fn vec3_store<F: Float>(a: &mut Array<F>, idx: usize, v: &Vec3<F>) {
+pub fn vec3_store<F: Float>(a: &mut Array<F>, idx: usize, v: &Vec3<F>) {
     a[idx] = v.x;
     a[idx + 1] = v.y;
     a[idx + 2] = v.z;
