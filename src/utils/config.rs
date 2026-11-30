@@ -25,6 +25,7 @@ pub struct Config {
     pub osc_freq: f32,
     pub osc_field: [f32; 3],
     pub osc_sigma: f32,
+    pub antenna_pos: [f32; 2],
     pub initial_temperature: f32,
     pub final_temperature: f32,
     pub mask_file_name: String,
@@ -164,6 +165,7 @@ fn read_config() -> Config {
     let mut osc_freq = 0.0;
     let mut osc_field: [f32; 3] = [0.0; 3];
     let mut osc_sigma: f32 = 25.0;
+    let mut antenna_pos: [f32; 2] = [0.5,0.5];
     let mut initial_temperature = 0.0;
     let mut final_temperature = 0.0;
     let mut mask_file_name: String = String::from_str("mask.png").unwrap();
@@ -299,6 +301,13 @@ fn read_config() -> Config {
                     let factor = parse_length_units(suffix);
                     osc_sigma = value_float * factor;
                 }
+                "antenna_pos" => {
+                    let split_values = value.split(",").collect::<Vec<&str>>();
+                    for i in 0..2 {
+                        let value_float = split_values[i].parse::<f32>().unwrap();
+                        antenna_pos[i] = value_float;
+                    }
+                }
                 "mask_file_name" => {
                     mask_file_name = value.parse::<String>().unwrap();
                 }
@@ -394,6 +403,7 @@ fn read_config() -> Config {
         osc_freq,
         osc_field,
         osc_sigma,
+        antenna_pos,
         initial_temperature,
         final_temperature,
         mask_file_name,

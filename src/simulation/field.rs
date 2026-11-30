@@ -42,7 +42,7 @@ pub fn get_interaction_field<F: Float>(
     site_magnetic_moment:f32,
     num_interactions:u32,
 ) -> Vec3<F> {
-    let interaction_index = (layer as usize % 6)*4*num_interactions as usize 
+    let interaction_index = (layer as usize % 6)*4*num_interactions as usize
         + (site * num_interactions) as usize;
     let mut bx = F::zero();
     let mut by = F::zero();
@@ -92,15 +92,22 @@ pub fn get_anisotropy_field<F: Float>(
 pub fn get_external_field<F: Float>(
     uc_x:u32, uc_y:u32,
     x_cells: u32, y_cells: u32,
-    phase_sin: F,
-    sigma:F,
+    osc_multiplier: f32,
+    sigma:f32,
+    antenna_x:f32, antenna_y:f32,
     oscillation_vector: &Vec3<F>,
     b_const: &Vec3<F>,
 ) -> Vec3<F>{
-    let dx = (uc_x as i32 - (x_cells as i32 / 2)) as f32*5.105f32;
-    let dy = (uc_y as i32 - (y_cells as i32 / 2)) as f32*8.842f32;
-    let radius_sq = F::cast_from(dx * dx + dy * dy);
-    let oscillate = phase_sin * (-radius_sq/(F::cast_from(2.0f32)*sigma*sigma)).exp();
+    let fract_x = uc_x as f32 / x_cells as f32;
+    let fract_y = uc_y as f32 / y_cells as f32;
+    let fract_dx = antenna_x - fract_x;
+    let fract_dy = antenna_y - fract_y;
+
+    let dx = x_cells as f32 * 5.105f32 * fract_dx;
+    let dy = y_cells as f32 * 8.842f32 * fract_dy;
+
+    let radius_sq = dx * dx + dy * dy;
+    let oscillate = osc_multiplier * (-radius_sq/(2.0f32*sigma*sigma)).exp();
     let b_osc = vec3_scalar_multiply(F::cast_from(oscillate), oscillation_vector);
     vec3_add(b_const, &b_osc)
 }

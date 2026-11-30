@@ -188,6 +188,7 @@ pub fn launch_gpu<R: Runtime>(
                     osc_multiplier,
                     config().osc_sigma,
                     config().osc_field[0], config().osc_field[1], config().osc_field[2],
+                    config().antenna_pos[0], config().antenna_pos[1],
                     step_rng_state,
                     temperature_factor,
                     config().sot_b_dl, config().sot_b_fl, // SOT damping & field like effective B field

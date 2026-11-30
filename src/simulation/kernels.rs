@@ -18,6 +18,7 @@ fn eval_deriv<F: Float>(
     site_magnetic_moment: f32,
     osc_multiplier: f32, osc_sigma: f32,
     osc_field_x: f32, osc_field_y: f32, osc_field_z: f32,
+    antenna_x: f32, antenna_y: f32,
     global_rng_state: u32, temperature_factor: f32,
     sot_b_dl: f32, sot_b_fl: f32,
     sot_sigma_x: f32, sot_sigma_y: f32, sot_sigma_z: f32,
@@ -42,7 +43,8 @@ fn eval_deriv<F: Float>(
 
     let b_ext = get_external_field(
         uc_x, uc_y, x_cells, y_cells,
-        F::cast_from(osc_multiplier), F::cast_from(osc_sigma),
+        osc_multiplier, osc_sigma,
+        antenna_x, antenna_y,
         &oscillation_vector, &b_applied,
     );
     let b_therm = get_thermal_field(
@@ -88,6 +90,7 @@ pub fn rk4_stage<F: Float>(
     site_magnetic_moment: f32,
     osc_multiplier: f32, osc_sigma: f32,
     osc_field_x: f32, osc_field_y: f32, osc_field_z: f32,
+    antenna_x: f32, antenna_y: f32,
     global_rng_state: u32, temperature_factor: f32,
     sot_b_dl: f32, sot_b_fl: f32,
     sot_sigma_x: f32, sot_sigma_y: f32, sot_sigma_z: f32,
@@ -105,6 +108,7 @@ pub fn rk4_stage<F: Float>(
                 applied_field_x, applied_field_y, applied_field_z,
                 site_magnetic_moment, osc_multiplier, osc_sigma,
                 osc_field_x, osc_field_y, osc_field_z,
+                antenna_x, antenna_y,
                 global_rng_state, temperature_factor,
                 sot_b_dl, sot_b_fl,
                 sot_sigma_x, sot_sigma_y, sot_sigma_z,
@@ -117,6 +121,7 @@ pub fn rk4_stage<F: Float>(
                 applied_field_x, applied_field_y, applied_field_z,
                 site_magnetic_moment, osc_multiplier, osc_sigma,
                 osc_field_x, osc_field_y, osc_field_z,
+                antenna_x, antenna_y,
                 global_rng_state, temperature_factor,
                 sot_b_dl, sot_b_fl,
                 sot_sigma_x, sot_sigma_y, sot_sigma_z,
